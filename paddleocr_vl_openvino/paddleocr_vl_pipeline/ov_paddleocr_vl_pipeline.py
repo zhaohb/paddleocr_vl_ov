@@ -1120,6 +1120,7 @@ class PaddleOCRVL:
         llm_int8_compress: bool = False,
         llm_int8_quant: bool = False,
         layout_model_type: str = "v3",
+        vlm_model_version: Optional[str] = None,
     ):
         """
         初始化 PaddleOCR-VL Pipeline
@@ -1130,6 +1131,7 @@ class PaddleOCRVL:
             vlm_device: VLM 模型推理设备 ("CPU", "GPU", "AUTO")
             layout_device: 布局检测模型（PP-DocLayoutV2）推理设备，默认 "CPU" ("CPU", "GPU", "NPU", "AUTO")
             layout_model_type: 版面模型类型，"v3"（默认）或 "v4"。V4 需要显式指定转换后的 IR 路径。
+            vlm_model_version: 可选的模型版本（"1.5" 或 "1.8"）。1.8 需要显式指定本地 IR 路径。
             use_layout_detection: 是否使用布局检测
             use_chart_recognition: 是否使用图表识别
             merge_layout_blocks: 是否合并布局块
@@ -1144,7 +1146,12 @@ class PaddleOCRVL:
         """
         if layout_model_type not in ("v3", "v4"):
             raise ValueError("layout_model_type must be 'v3' or 'v4'")
+        if vlm_model_version not in (None, "1.5", "1.8"):
+            raise ValueError("vlm_model_version must be None, '1.5' or '1.8'")
+        if vlm_model_version == "1.8" and not vlm_model_path:
+            raise ValueError("PaddleOCR-VL-1.8 requires an explicit converted vlm_model_path")
         self.layout_model_type = layout_model_type
+        self.vlm_model_version = vlm_model_version
         self.vlm_device = vlm_device
         self.layout_device = layout_device
         self.use_layout_detection = use_layout_detection
@@ -1182,7 +1189,11 @@ class PaddleOCRVL:
         else:
             layout_model_path = self._ensure_layout_model(layout_model_path)
 
-        if vlm_model_path is None:
+        if vlm_model_version == "1.8":
+            vlm_model_path = self._ensure_vlm_model_18(
+                vlm_model_path, llm_int4_compress, llm_int8_compress, vision_int8_quant
+            )
+        elif vlm_model_path is None:
             if not MODELSCOPE_AVAILABLE:
                 raise ImportError("modelscope is required for auto-download. Install with: pip install modelscope")
             print(f"📥 自动下载 VLM 模型: {self.MODELSCOPE_REPO_ID}/{self.VLM_SUBDIR}")
@@ -1321,6 +1332,34 @@ class PaddleOCRVL:
             return self._download_vlm_model()
 
         return model_path
+
+    def _ensure_vlm_model_18(self, model_path: str, llm_int4_compress: bool,
+                             llm_int8_compress: bool, vision_int8_quant: bool) -> str:
+        """Validate the selected 1.8 IR without falling back to the 1.5 download."""
+        model_dir = Path(model_path)
+        if not model_dir.is_dir():
+            raise FileNotFoundError(f"PaddleOCR-VL-1.8 IR directory not found: {model_dir}")
+        vision = "vision_int8" if vision_int8_quant else "vision"
+        llm = "llm_stateful_int4" if llm_int4_compress else (
+            "llm_stateful_int8" if llm_int8_compress else "llm_stateful"
+        )
+        required = [f"{name}.{ext}" for name in (vision, "vision_mlp", "llm_embd", llm)
+                    for ext in ("xml", "bin")]
+        required += ["config.json", "configuration_paddleocr_vl.py", "tokenizer_config.json"]
+        missing = [name for name in required if not (model_dir / name).is_file()]
+        if not any((model_dir / name).is_file() for name in ("tokenizer.json", "tokenizer.model")):
+            missing.append("tokenizer.json or tokenizer.model")
+        if missing:
+            raise FileNotFoundError(f"Incomplete PaddleOCR-VL-1.8 IR at {model_dir}: {', '.join(missing)}")
+        import json
+
+        try:
+            config = json.loads((model_dir / "config.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError) as error:
+            raise ValueError(f"Invalid PaddleOCR-VL configuration: {model_dir / 'config.json'}") from error
+        if not isinstance(config, dict) or config.get("model_type") != "paddleocr_vl":
+            raise ValueError(f"Expected a paddleocr_vl configuration in {model_dir / 'config.json'}")
+        return str(model_dir)
 
     def _load_layout_model(self):
         """加载布局检测模型"""

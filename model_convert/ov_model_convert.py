@@ -1,6 +1,25 @@
 import argparse
+import filecmp
+import shutil
+from pathlib import Path
 
 from ov_paddleocr_vl import PaddleOCR_VL_OV
+
+
+def patch_modeling_file(pretrained_model_path):
+    """Install the exporter-compatible modeling file while preserving the original."""
+    model_dir = Path(pretrained_model_path)
+    target = model_dir / "modeling_paddleocr_vl.py"
+    patch = Path(__file__).with_name("modeling_paddleocr_vl.py")
+    backup = model_dir / "modeling_paddleocr_vl.py.bak"
+    if not target.is_file():
+        raise FileNotFoundError(f"Checkpoint modeling file not found: {target}")
+    if backup.exists():
+        if not filecmp.cmp(target, patch, shallow=False):
+            raise FileExistsError(f"Backup already exists and modeling file differs; inspect {backup}")
+    else:
+        shutil.copy2(target, backup)
+    shutil.copy2(patch, target)
 
 
 def parse_args():
@@ -91,11 +110,19 @@ def parse_args():
         action="store_true",
         help="启用视觉编码器的INT8量化（可提升推理速度）",
     )
+    parser.add_argument(
+        "--patch_modeling",
+        action="store_true",
+        help="备份并替换 checkpoint 中的 modeling_paddleocr_vl.py，用于 OpenVINO 转换",
+    )
     return parser.parse_args()
 
 
 def main():
     args = parse_args()
+    if args.patch_modeling:
+        patch_modeling_file(args.pretrained_model_path)
+    Path(args.ov_model_path).mkdir(parents=True, exist_ok=True)
     
     # 显示压缩选项信息
     if args.llm_int4_compress and args.llm_int8_compress:

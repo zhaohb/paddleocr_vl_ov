@@ -1,14 +1,16 @@
-# PaddleOCR-VL-1.5 OpenVINO
+# PaddleOCR-VL-1.5 / 1.8 OpenVINO
 
 ![PaddleOCR-VL APP](./client_app/images/gui.png)
 
-A complete document understanding pipeline based on OpenVINO for PaddleOCR-VL-1.5, supporting document layout detection and Vision Language Model (VLM) inference. Features automatic model downloading for out-of-the-box usage.
+A document understanding pipeline based on OpenVINO for PaddleOCR-VL-1.5 and PaddleOCR-VL-1.8, supporting document layout detection and Vision Language Model (VLM) inference. Automatic downloads use the existing 1.5 models; 1.8 requires an explicitly converted local VLM IR.
 
 ## 📋 Table of Contents
 
 - [Project Structure](#project-structure)
 - [Installation](#installation)
 - [Quick Start](#quick-start)
+- [PaddleOCR-VL-1.8](#paddleocr-vl-18)
+- [PP-DocLayoutV4](#pp-doclayoutv4-experimental)
 - [Usage](#usage)
 - [API Documentation](#api-documentation)
 - [Model Download](#model-download)
@@ -25,8 +27,10 @@ paddleocr_vl_ov/
 │   │   └── image_processing_paddleocr_vl.py  # Image preprocessing
 │   ├── paddleocr_vl_pipeline/      # Pipeline implementation
 │   │   └── ov_paddleocr_vl_pipeline.py  # Main Pipeline class
-│   └── pp_doclayoutv2/            # Layout detection related code
-│       └── ov_pp_layoutv2_infer.py  # Layout detection inference
+│   ├── pp_doclayoutv2/            # Existing layout detection code
+│   │   └── ov_pp_layoutv2_infer.py
+│   └── pp_doclayoutv4/            # V4 layout and reading-order decoding
+│       └── inference.py
 ├── ov_pipeline_test.py             # Test script
 ├── gradio_server.py                # Gradio web interface
 ├── requirements.txt                # Dependencies list
@@ -146,7 +150,24 @@ for res in output:
     res.save_to_markdown(save_path="output")
 ```
 
-**It's that simple!** Models will be automatically downloaded from ModelScope on first run, and cached models will be used directly on subsequent runs.
+**It's that simple!** The default 1.5 models are automatically downloaded from ModelScope on first run, and cached models are used on subsequent runs.
+
+## PaddleOCR-VL-1.8
+
+The 1.8 recognition model keeps the 1.5/1.6 network architecture with updated weights. Download and convert the [official 1.8 checkpoint](https://modelscope.cn/models/PaddlePaddle/PaddleOCR-VL-1.8) using the [1.8 conversion steps](model_convert/README.md#paddleocr-vl-18), then explicitly select the resulting IR:
+
+```python
+from paddleocr_vl_openvino.paddleocr_vl_pipeline import PaddleOCRVL
+
+pipeline = PaddleOCRVL(
+    vlm_model_version="1.8",
+    vlm_model_path="./models/ov_1_8",
+    vlm_device="GPU",
+    layout_device="GPU",
+)
+```
+
+Selecting `"1.8"` requires a local model path and checks the selected IR variants, configuration and tokenizer. A missing or incomplete path raises an error instead of downloading 1.5. The selector does not identify the checkpoint from its weights: use the official 1.8 checkpoint when converting. Existing calls without a version retain the 1.5 auto-download behavior. See [PP-DocLayoutV4](#pp-doclayoutv4-experimental) to pair 1.8 with the newer layout model.
 
 ## PP-DocLayoutV4 (experimental)
 
@@ -162,7 +183,8 @@ from paddleocr_vl_openvino.paddleocr_vl_pipeline import PaddleOCRVL
 pipeline = PaddleOCRVL(
     layout_model_type="v4",
     layout_model_path="./models/layout_v4/model.xml",
-    vlm_model_path="./models/ov_1_8",  # explicitly converted 1.8 VLM IR
+    vlm_model_version="1.8",
+    vlm_model_path="./models/ov_1_8",
     layout_device="GPU",
     vlm_device="GPU",
     merge_layout_blocks=False,
@@ -172,11 +194,11 @@ for result in pipeline.predict("./document.png", max_new_tokens=1024, vlm_batch_
     result.save_to_markdown("output")
 ```
 
-Use the repository's [VLM converter](model_convert/README.md#paddleocr_vl-model) with a PaddleOCR-VL-1.8 checkpoint to create the four-part `vlm_model_path` directory. Leaving `vlm_model_path=None` still downloads the repository's default 1.5 model.
+Use the repository's [1.8 VLM converter](model_convert/README.md#paddleocr-vl-18) to create the four-part `vlm_model_path` directory. Leaving `vlm_model_path=None` without selecting 1.8 still downloads the repository's default 1.5 model.
 
 V4 returns quadrilateral points and decoded reading order; `layout_det_res` in the JSON also includes page `warp_params`. The current recognition pipeline crops axis-aligned bounding rectangles and does **not** apply page deformation correction. V4 uses its own decoder rather than V3 NMS; `layout_nms` has no effect, while non-default `layout_unclip_ratio` and `layout_merge_bboxes_mode` are not supported. Set `layout_shape_mode="rect"` if polygons are not needed. Use `merge_layout_blocks=False` to keep detected blocks separate in reading order.
 
-The Gradio server exposes the layout model type in its configuration tab. If your VLM IR is not quantized, disable the INT4/INT8 options there. For PDF processing, add `--layout-model-type v4 --layout-model-path ./models/layout_v4/model.xml` to `pdf_ocr.py`; both entry points disable block merging for V4. The optional desktop client still uses V3.
+The Gradio server exposes both the layout model type and VLM version in its configuration tab. Select `1.8`, provide the converted VLM path, and disable INT4/INT8 options for an unquantized IR. For PDF processing, add `--layout-model-type v4 --layout-model-path ./models/layout_v4/model.xml --vlm-model-version 1.8 --vlm-model-path ./models/ov_1_8` to `pdf_ocr.py`; both entry points disable block merging for V4. The optional desktop client still uses V3.
 
 The V4 IR exposes raw geometry logits and the final geometry decoding runs on CPU: on the tested Intel GPU, decoding that head entirely inside the graph did not match the PyTorch reference. The V4 model itself can run on GPU or CPU.
 
@@ -277,7 +299,8 @@ for res in output:
 |-----------|------|---------|-------------|
 | `layout_model_path` | `Optional[str]` | `None` | Layout IR XML or directory. V3 downloads a default if `None`; V4 requires an explicit path. |
 | `layout_model_type` | `str` | `"v3"` | Layout model type: `"v3"` or `"v4"`. V4 requires an explicit converted IR path. |
-| `vlm_model_path` | `Optional[str]` | `None` | VLM model path (directory containing vision.xml, llm_stateful.xml, etc.), automatically downloads if `None` |
+| `vlm_model_path` | `Optional[str]` | `None` | VLM IR directory. The default 1.5 model downloads if `None`; 1.8 requires a local directory. |
+| `vlm_model_version` | `Optional[str]` | `None` | Select `"1.8"` to require and validate an explicit 1.8 IR path; `None` keeps the existing 1.5 default. |
 | `vlm_device` | `str` | `"CPU"` | VLM model inference device: `"CPU"`, `"GPU"`, `"AUTO"` |
 | `layout_device` | `str` | `"CPU"` | Layout detection model inference device: `"CPU"`, `"GPU"`, `"NPU"`, `"AUTO"` |
 | `use_layout_detection` | `bool` | `True` | Whether to use layout detection |
@@ -346,6 +369,10 @@ Models will be automatically downloaded from ModelScope on first use, no manual 
 ### Manual Download
 
 If you need to manually download models, you can use the following methods:
+
+#### PaddleOCR-VL-1.8 (VLM)
+
+Download the [official 1.8 checkpoint](https://modelscope.cn/models/PaddlePaddle/PaddleOCR-VL-1.8) and follow the [conversion steps](model_convert/README.md#paddleocr-vl-18). This repository does not automatically download a pre-converted 1.8 IR. Set `vlm_model_version="1.8"` and `vlm_model_path` to the converted directory.
 
 #### PaddleOCR-VL-1.5-ov (Layout + VLM)
 
@@ -431,6 +458,7 @@ python pdf_ocr.py --pdf input.pdf --vlm-batch-size 40 --early-stop-ratio 0.7
 | `--layout-model-path` | `None` | Layout model path (auto-download if `None`) |
 | `--layout-model-type` | `v3` | Layout model type (`v3` or `v4`); V4 requires `--layout-model-path` |
 | `--vlm-model-path` | `None` | VLM model path (auto-download if `None`) |
+| `--vlm-model-version` | `None` | VLM version (`1.5` or `1.8`); 1.8 requires `--vlm-model-path` |
 | `--layout-threshold` | `0.4` | Layout detection confidence threshold |
 
 Results are saved under `<output>/<pdf_stem>/results/` as per-page `.json` and `.md` files.

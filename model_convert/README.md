@@ -1,7 +1,7 @@
 ## Manually convert to OpenVINO IR
 
 ### PaddleOCR_VL model
-This folder contains scripts to convert a PaddleOCR-VL Hugging Face checkpoint into OpenVINO IR.
+This folder contains scripts to convert a PaddleOCR-VL checkpoint into OpenVINO IR. The converter also supports the 1.8 checkpoint, which keeps the 1.5/1.6 recognition architecture. See [PaddleOCR-VL-1.8](#paddleocr-vl-18) for complete steps.
 
 #### Step 1: Replace the Hugging Face `modeling_*.py`
 
@@ -36,6 +36,19 @@ python ./ov_model_convert.py \
   --pretrained_model_path ../test/PaddleOCR-VL \
   --ov_model_path ../test/ov_paddleocr_vl_model
 ```
+
+### PaddleOCR-VL-1.8
+
+From the repository root, using the main project environment, download the official 1.8 checkpoint and convert it:
+
+```bash
+python -c "from modelscope import snapshot_download; snapshot_download('PaddlePaddle/PaddleOCR-VL-1.8', revision='401692b7da8d1ee35b2c2b68f2dc87582e01a634', local_dir='models/pretrained_1_8')"
+python model_convert/ov_model_convert.py --pretrained_model_path models/pretrained_1_8 --ov_model_path models/ov_1_8 --patch_modeling
+```
+
+`--patch_modeling` replaces the checkpoint's modeling file with the repository's conversion-compatible version, preserving the original as `modeling_paddleocr_vl.py.bak`. Repeating the command is safe when the patched file is unchanged; if an existing backup and a different modeling file are found, conversion stops instead of overwriting them. The converter creates the output directory and writes `vision`, `vision_mlp`, `llm_embd`, and `llm_stateful` XML/BIN pairs plus configuration and tokenizer files. Without compression flags it does not apply INT4/INT8 quantization.
+
+Use `vlm_model_version="1.8"` and `vlm_model_path="models/ov_1_8"` when constructing the pipeline. The version selector validates the required files, but cannot determine the checkpoint version from the IR weights; make sure the source checkpoint is 1.8.
 
 ### PP-DocLayout model
 

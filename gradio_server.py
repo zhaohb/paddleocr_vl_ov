@@ -40,6 +40,7 @@ def initialize_pipeline(
     llm_int8_compress,
     llm_int8_quant,
     layout_model_type="v3",
+    vlm_model_version=None,
 ):
     """初始化 Pipeline"""
     global pipeline
@@ -47,6 +48,7 @@ def initialize_pipeline(
         pipeline = PaddleOCRVL(
             layout_model_path=layout_model_path if layout_model_path else None,
             layout_model_type=layout_model_type,
+            vlm_model_version=vlm_model_version,
             vlm_model_path=vlm_model_path if vlm_model_path else None,
             vlm_device=vlm_device,
             layout_device=layout_device,
@@ -168,9 +170,12 @@ def create_gradio_interface():
                     value=""
                 )
                 vlm_model_path = gr.Textbox(
-                    label="VLM 模型路径（可选，为空则自动下载）",
-                    placeholder="例如: ./ov_paddleocr_vl_model 或留空自动下载",
+                    label="VLM 模型路径（1.5 可留空；1.8 必填）",
+                    placeholder="例如: ./models/ov_1_8",
                     value=""
+                )
+                vlm_model_version = gr.Dropdown(
+                    choices=["1.5", "1.8"], value="1.5", label="VLM 模型版本"
                 )
             with gr.Row():
                 available_devices = get_available_devices()
@@ -240,6 +245,7 @@ def create_gradio_interface():
                     llm_int8_compress,
                     llm_int8_quant,
                     layout_model_type,
+                    vlm_model_version,
                 ],
                 outputs=init_status
             )

@@ -45,6 +45,7 @@ def main():
     parser.add_argument("--layout-model-path", type=str, default=None, help="Layout 模型路径（None 自动下载）")
     parser.add_argument("--layout-model-type", choices=["v3", "v4"], default="v3", help="Layout 模型类型；v4 需要显式模型路径")
     parser.add_argument("--vlm-model-path", type=str, default=None, help="VLM 模型路径（None 自动下载）")
+    parser.add_argument("--vlm-model-version", choices=["1.5", "1.8"], default=None, help="VLM 版本；1.8 需要显式转换后的模型路径")
     parser.add_argument("--layout-threshold", type=float, default=0.4, help="Layout 检测阈值（默认 0.4）")
     parser.add_argument("--window-pages", type=int, default=10,
                         help="每次跨页批处理的最大页数（默认 10，0 表示全部页一起处理）")
@@ -84,6 +85,7 @@ def main():
         layout_model_path=args.layout_model_path,
         layout_model_type=args.layout_model_type,
         vlm_model_path=args.vlm_model_path,
+        vlm_model_version=args.vlm_model_version,
         vlm_device=args.device,
         layout_device=args.layout_device,
         layout_precision="fp16",
