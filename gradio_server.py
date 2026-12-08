@@ -38,13 +38,15 @@ def initialize_pipeline(
     llm_int4_compress,
     vision_int8_quant,
     llm_int8_compress,
-    llm_int8_quant
+    llm_int8_quant,
+    layout_model_type="v3",
 ):
     """初始化 Pipeline"""
     global pipeline
     try:
         pipeline = PaddleOCRVL(
             layout_model_path=layout_model_path if layout_model_path else None,
+            layout_model_type=layout_model_type,
             vlm_model_path=vlm_model_path if vlm_model_path else None,
             vlm_device=vlm_device,
             layout_device=layout_device,
@@ -52,6 +54,7 @@ def initialize_pipeline(
             vision_int8_quant=vision_int8_quant,
             llm_int8_compress=llm_int8_compress,
             llm_int8_quant=llm_int8_quant,
+            merge_layout_blocks=layout_model_type != "v4",
         )
         return "✅ Pipeline 初始化成功！"
     except Exception as e:
@@ -156,9 +159,12 @@ def create_gradio_interface():
         with gr.Tab("Pipeline 配置"):
             gr.Markdown("### 初始化 Pipeline")
             with gr.Row():
+                layout_model_type = gr.Dropdown(
+                    choices=["v3", "v4"], value="v3", label="布局模型类型"
+                )
                 layout_model_path = gr.Textbox(
-                    label="布局检测模型路径（可选，为空则自动下载）",
-                    placeholder="例如: ./pp_doclayoutv2_f16.xml 或留空自动下载",
+                    label="布局检测模型路径（V3 可留空；V4 必填）",
+                    placeholder="例如: ./models/layout_v4/model.xml",
                     value=""
                 )
                 vlm_model_path = gr.Textbox(
@@ -232,7 +238,8 @@ def create_gradio_interface():
                     llm_int4_compress,
                     vision_int8_quant,
                     llm_int8_compress,
-                    llm_int8_quant
+                    llm_int8_quant,
+                    layout_model_type,
                 ],
                 outputs=init_status
             )

@@ -43,6 +43,7 @@ def main():
     parser.add_argument("--vlm-batch-size", type=int, default=40, help="VLM batch size（默认 40）")
     parser.add_argument("--max-new-tokens", type=int, default=1024, help="最大生成 token 数（默认 1024）")
     parser.add_argument("--layout-model-path", type=str, default=None, help="Layout 模型路径（None 自动下载）")
+    parser.add_argument("--layout-model-type", choices=["v3", "v4"], default="v3", help="Layout 模型类型；v4 需要显式模型路径")
     parser.add_argument("--vlm-model-path", type=str, default=None, help="VLM 模型路径（None 自动下载）")
     parser.add_argument("--layout-threshold", type=float, default=0.4, help="Layout 检测阈值（默认 0.4）")
     parser.add_argument("--window-pages", type=int, default=10,
@@ -81,10 +82,12 @@ def main():
     t0 = time.time()
     pipeline = PaddleOCRVL(
         layout_model_path=args.layout_model_path,
+        layout_model_type=args.layout_model_type,
         vlm_model_path=args.vlm_model_path,
         vlm_device=args.device,
         layout_device=args.layout_device,
         layout_precision="fp16",
+        merge_layout_blocks=args.layout_model_type != "v4",
         llm_int4_compress=False,
         vision_int8_quant=False,
         llm_int8_compress=False,

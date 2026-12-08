@@ -1119,6 +1119,7 @@ class PaddleOCRVL:
         vision_int8_quant: bool = False,
         llm_int8_compress: bool = False,
         llm_int8_quant: bool = False,
+        layout_model_type: str = "v3",
     ):
         """
         初始化 PaddleOCR-VL Pipeline
@@ -1128,6 +1129,7 @@ class PaddleOCRVL:
             vlm_model_path: VLM 模型路径（包含 vision.xml, vision_mlp.xml, llm_stateful.xml 等的目录），如果为 None 则自动下载
             vlm_device: VLM 模型推理设备 ("CPU", "GPU", "AUTO")
             layout_device: 布局检测模型（PP-DocLayoutV2）推理设备，默认 "CPU" ("CPU", "GPU", "NPU", "AUTO")
+            layout_model_type: 版面模型类型，"v3"（默认）或 "v4"。V4 需要显式指定转换后的 IR 路径。
             use_layout_detection: 是否使用布局检测
             use_chart_recognition: 是否使用图表识别
             merge_layout_blocks: 是否合并布局块
@@ -1140,6 +1142,9 @@ class PaddleOCRVL:
                 - "combined_fp32": FP32 合并模型（合并了 batch size 和 boxes 节点）
                 注意：如果指定了 layout_model_path 为具体的 .xml 文件路径，此参数将被忽略
         """
+        if layout_model_type not in ("v3", "v4"):
+            raise ValueError("layout_model_type must be 'v3' or 'v4'")
+        self.layout_model_type = layout_model_type
         self.vlm_device = vlm_device
         self.layout_device = layout_device
         self.use_layout_detection = use_layout_detection
@@ -1159,7 +1164,17 @@ class PaddleOCRVL:
         # 保留该参数仅用于兼容旧调用，不做校验/分支选择。
 
         # 自动下载或验证模型路径
-        if layout_model_path is None:
+        if layout_model_type == "v4":
+            if layout_model_path is None and use_layout_detection:
+                raise ValueError("PP-DocLayoutV4 requires an explicit layout_model_path")
+            if layout_model_path is not None:
+                model_path = Path(layout_model_path)
+                if model_path.is_dir():
+                    model_path = model_path / "model.xml"
+                if model_path.suffix.lower() != ".xml" or not model_path.is_file() or not model_path.with_suffix(".bin").is_file():
+                    raise FileNotFoundError(f"PP-DocLayoutV4 IR XML and BIN not found: {model_path}")
+                layout_model_path = str(model_path)
+        elif layout_model_path is None:
             if not MODELSCOPE_AVAILABLE:
                 raise ImportError("modelscope is required for auto-download. Install with: pip install modelscope")
             print(f"📥 自动下载布局检测模型: {self.MODELSCOPE_REPO_ID}/{self.LAYOUT_SUBDIR}")
@@ -1310,6 +1325,18 @@ class PaddleOCRVL:
     def _load_layout_model(self):
         """加载布局检测模型"""
         model = self.core.read_model(self.layout_model_path)
+
+        if self.layout_model_type == "v4":
+            from ..pp_doclayoutv4.inference import OUTPUT_NAMES
+
+            names = {name for output in model.outputs for name in output.get_names()}
+            if not set(OUTPUT_NAMES).issubset(names):
+                raise ValueError("Invalid PP-DocLayoutV4 IR; export it with model_convert/ov_doclayoutv4_convert.py")
+            if len(model.inputs) != 1 or "pixel_values" not in model.inputs[0].get_names():
+                raise ValueError("Invalid PP-DocLayoutV4 IR input: expected pixel_values")
+            self.layout_compiled_model = self.core.compile_model(model, self.layout_device)
+            self.layout_request = self.layout_compiled_model.create_infer_request()
+            return
 
         # 添加预处理
         prep = ov.preprocess.PrePostProcessor(model)
@@ -1494,7 +1521,7 @@ class PaddleOCRVL:
             # 执行布局检测
             layout_det_res = self._layout_detection(
                 doc_preprocessor_image,
-                threshold=layout_threshold or 0.5,
+                threshold=layout_threshold if layout_threshold is not None else 0.5,
                 layout_nms=layout_nms if layout_nms is not None else True,
                 layout_unclip_ratio=layout_unclip_ratio or [1.0, 1.0],
                 layout_merge_bboxes_mode=layout_merge_bboxes_mode,
@@ -1582,6 +1609,15 @@ class PaddleOCRVL:
         Returns:
             dict: 布局检测结果
         """
+        if self.layout_model_type == "v4":
+            from ..pp_doclayoutv4.inference import infer
+
+            if layout_merge_bboxes_mode is not None:
+                raise ValueError("layout_merge_bboxes_mode is not supported for PP-DocLayoutV4")
+            if layout_unclip_ratio is not None and not np.all(np.asarray(layout_unclip_ratio) == 1):
+                raise ValueError("layout_unclip_ratio is not supported for PP-DocLayoutV4")
+            return infer(self.layout_compiled_model, image, threshold, layout_shape_mode)
+
         orig_h, orig_w = image.shape[:2]
 
         # 预处理

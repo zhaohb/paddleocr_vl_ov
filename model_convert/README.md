@@ -70,4 +70,25 @@ Then convert the ONNX model to OpenVINO IR:
 ovc PP-DocLayoutV3.onnx --output_model DocLayoutV3.xml
 ```
 
+### PP-DocLayoutV4
+
+V4 uses a different architecture and output format from V3. Download the official safetensors checkpoint into a local directory, for example using ModelScope from the main project environment:
+
+```bash
+python -c "from modelscope import snapshot_download; snapshot_download('PaddlePaddle/PP-DocLayoutV4_safetensors', revision='e2c64a91592781c31736a7b78914738c019bdf9e', local_dir='models/pretrained_layout_v4')"
+```
+
+Use a **separate conversion environment**: the V4 model requires Transformers 5.27, while the inference package pins Transformers 4.54. From the repository root on Windows:
+
+```powershell
+python -m venv .venv-v4-export
+.\.venv-v4-export\Scripts\python.exe -m pip install --index-url https://download.pytorch.org/whl/cpu torch==2.8.0 torchvision==0.23.0
+.\.venv-v4-export\Scripts\python.exe -m pip install transformers==5.27.0 openvino==2026.5.0
+.\.venv-v4-export\Scripts\python.exe .\model_convert\ov_doclayoutv4_convert.py --pretrained_model_path .\models\pretrained_layout_v4 --ov_model_path .\models\layout_v4
+```
+
+On Linux or macOS, use `.venv-v4-export/bin/python` in place of the Windows executable. Conversion writes `model.xml` and `model.bin` with FP32 weights; it does not perform INT4/INT8 quantization. The generated IR exposes `warp_logits` instead of the original decoded `warp_params`: the pipeline decodes them on CPU to avoid a GPU graph-decoding discrepancy observed on the tested Intel Arc 140V. Use this converter's IR with `layout_model_type="v4"`; an unmodified V4 export is not interchangeable.
+
+The V4 processor is implemented inside the inference package and does not require Transformers 5.27 at runtime. Page deformation correction is not applied by the current pipeline; see the [V4 usage notes](../README.md#pp-doclayoutv4-experimental).
+
 

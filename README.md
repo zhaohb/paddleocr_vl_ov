@@ -148,6 +148,38 @@ for res in output:
 
 **It's that simple!** Models will be automatically downloaded from ModelScope on first run, and cached models will be used directly on subsequent runs.
 
+## PP-DocLayoutV4 (experimental)
+
+The pipeline can use PP-DocLayoutV4 for layout detection and reading order while retaining the existing VLM inference. V3 remains the default. V4 requires an explicit IR converted with this repository's V4 converter; it will not silently download the default V3 model.
+
+First download the [PP-DocLayoutV4 safetensors checkpoint](https://modelscope.cn/models/PaddlePaddle/PP-DocLayoutV4_safetensors) and convert it as described in [model_convert/README.md](model_convert/README.md#pp-doclayoutv4). Conversion requires a separate environment because V4 uses Transformers 5.27 while the inference package pins Transformers 4.54.
+
+Then select V4 in the existing pipeline:
+
+```python
+from paddleocr_vl_openvino.paddleocr_vl_pipeline import PaddleOCRVL
+
+pipeline = PaddleOCRVL(
+    layout_model_type="v4",
+    layout_model_path="./models/layout_v4/model.xml",
+    vlm_model_path="./models/ov_1_8",  # explicitly converted 1.8 VLM IR
+    layout_device="GPU",
+    vlm_device="GPU",
+    merge_layout_blocks=False,
+)
+for result in pipeline.predict("./document.png", max_new_tokens=1024, vlm_batch_size=1):
+    result.save_to_json("output")
+    result.save_to_markdown("output")
+```
+
+Use the repository's [VLM converter](model_convert/README.md#paddleocr_vl-model) with a PaddleOCR-VL-1.8 checkpoint to create the four-part `vlm_model_path` directory. Leaving `vlm_model_path=None` still downloads the repository's default 1.5 model.
+
+V4 returns quadrilateral points and decoded reading order; `layout_det_res` in the JSON also includes page `warp_params`. The current recognition pipeline crops axis-aligned bounding rectangles and does **not** apply page deformation correction. V4 uses its own decoder rather than V3 NMS; `layout_nms` has no effect, while non-default `layout_unclip_ratio` and `layout_merge_bboxes_mode` are not supported. Set `layout_shape_mode="rect"` if polygons are not needed. Use `merge_layout_blocks=False` to keep detected blocks separate in reading order.
+
+The Gradio server exposes the layout model type in its configuration tab. If your VLM IR is not quantized, disable the INT4/INT8 options there. For PDF processing, add `--layout-model-type v4 --layout-model-path ./models/layout_v4/model.xml` to `pdf_ocr.py`; both entry points disable block merging for V4. The optional desktop client still uses V3.
+
+The V4 IR exposes raw geometry logits and the final geometry decoding runs on CPU: on the tested Intel GPU, decoding that head entirely inside the graph did not match the PyTorch reference. The V4 model itself can run on GPU or CPU.
+
 ## 📖 Usage
 
 ### Quantization & Compression Options
@@ -243,7 +275,8 @@ for res in output:
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
-| `layout_model_path` | `Optional[str]` | `None` | Layout detection model path (.xml file), automatically downloads if `None`. **Note:** If a specific `.xml` file path is provided, the `layout_precision` parameter will be ignored |
+| `layout_model_path` | `Optional[str]` | `None` | Layout IR XML or directory. V3 downloads a default if `None`; V4 requires an explicit path. |
+| `layout_model_type` | `str` | `"v3"` | Layout model type: `"v3"` or `"v4"`. V4 requires an explicit converted IR path. |
 | `vlm_model_path` | `Optional[str]` | `None` | VLM model path (directory containing vision.xml, llm_stateful.xml, etc.), automatically downloads if `None` |
 | `vlm_device` | `str` | `"CPU"` | VLM model inference device: `"CPU"`, `"GPU"`, `"AUTO"` |
 | `layout_device` | `str` | `"CPU"` | Layout detection model inference device: `"CPU"`, `"GPU"`, `"NPU"`, `"AUTO"` |
@@ -364,6 +397,8 @@ pipeline = PaddleOCRVL(
 
 The `pdf_ocr.py` script provides a cross-page dynamic batching OCR pipeline for PDF files. It converts each PDF page to an image and processes them through the PaddleOCR-VL pipeline.
 
+Install its PDF dependency with `pip install PyMuPDF`.
+
 **Basic usage:**
 
 ```bash
@@ -394,6 +429,7 @@ python pdf_ocr.py --pdf input.pdf --vlm-batch-size 40 --early-stop-ratio 0.7
 | `--window-pages` | `10` | Pages per processing window (`0` = all pages at once) |
 | `--early-stop-ratio` | `0.0` | Batch early-termination ratio (`0` = disabled, e.g. `0.7` stops when 70% of a batch is done) |
 | `--layout-model-path` | `None` | Layout model path (auto-download if `None`) |
+| `--layout-model-type` | `v3` | Layout model type (`v3` or `v4`); V4 requires `--layout-model-path` |
 | `--vlm-model-path` | `None` | VLM model path (auto-download if `None`) |
 | `--layout-threshold` | `0.4` | Layout detection confidence threshold |
 
