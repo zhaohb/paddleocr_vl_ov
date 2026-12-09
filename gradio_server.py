@@ -6,6 +6,11 @@ Gradio Server for PaddleOCR-VL OpenVINO Pipeline
 import gradio as gr
 import os
 from pathlib import Path
+from paddleocr_vl_openvino import (
+    SUPPORTED_LAYOUT_MODEL_TYPES,
+    SUPPORTED_VLM_MODEL_VERSIONS,
+    default_merge_layout_blocks,
+)
 from paddleocr_vl_openvino.paddleocr_vl_pipeline import PaddleOCRVL
 import tempfile
 import json
@@ -38,13 +43,17 @@ def initialize_pipeline(
     llm_int4_compress,
     vision_int8_quant,
     llm_int8_compress,
-    llm_int8_quant
+    llm_int8_quant,
+    layout_model_type="v3",
+    vlm_model_version=None,
 ):
     """初始化 Pipeline"""
     global pipeline
     try:
         pipeline = PaddleOCRVL(
             layout_model_path=layout_model_path if layout_model_path else None,
+            layout_model_type=layout_model_type,
+            vlm_model_version=vlm_model_version,
             vlm_model_path=vlm_model_path if vlm_model_path else None,
             vlm_device=vlm_device,
             layout_device=layout_device,
@@ -52,6 +61,7 @@ def initialize_pipeline(
             vision_int8_quant=vision_int8_quant,
             llm_int8_compress=llm_int8_compress,
             llm_int8_quant=llm_int8_quant,
+            merge_layout_blocks=default_merge_layout_blocks(layout_model_type),
         )
         return "✅ Pipeline 初始化成功！"
     except Exception as e:
@@ -141,14 +151,14 @@ def create_gradio_interface():
         # 📄 PaddleOCR-VL OpenVINO Pipeline
         
         基于 OpenVINO 的文档理解系统，支持：
-        - 📊 文档布局检测（PP-DocLayoutV2）
-        - 🔤 文本识别（OCR）
+        - 📊 文档布局检测（PP-DocLayoutV3 / PP-DocLayoutV4）
+        - 🔤 文本识别（PaddleOCR-VL-1.5 / 1.8）
         - 📋 表格识别
         - 📈 图表识别
         - 🔢 公式识别
         
         **使用说明**：
-        1. 首先在"Pipeline 配置"中初始化 Pipeline（模型路径为空则自动下载）
+        1. 首先在"Pipeline 配置"中初始化 Pipeline（V3 / 1.5 路径留空则自动下载；V4 / 1.8 需指定本地转换后的 IR 路径）
         2. 上传图片并设置参数
         3. 点击"开始识别"查看结果
         """)
@@ -156,15 +166,21 @@ def create_gradio_interface():
         with gr.Tab("Pipeline 配置"):
             gr.Markdown("### 初始化 Pipeline")
             with gr.Row():
+                layout_model_type = gr.Dropdown(
+                    choices=list(SUPPORTED_LAYOUT_MODEL_TYPES), value="v3", label="布局模型类型"
+                )
                 layout_model_path = gr.Textbox(
-                    label="布局检测模型路径（可选，为空则自动下载）",
-                    placeholder="例如: ./pp_doclayoutv2_f16.xml 或留空自动下载",
+                    label="布局检测模型路径（V3 可留空；V4 必填）",
+                    placeholder="例如: ./models/layout_v4/model.xml",
                     value=""
                 )
                 vlm_model_path = gr.Textbox(
-                    label="VLM 模型路径（可选，为空则自动下载）",
-                    placeholder="例如: ./ov_paddleocr_vl_model 或留空自动下载",
+                    label="VLM 模型路径（1.5 可留空；1.8 必填）",
+                    placeholder="例如: ./models/ov_1_8",
                     value=""
+                )
+                vlm_model_version = gr.Dropdown(
+                    choices=list(SUPPORTED_VLM_MODEL_VERSIONS), value="1.5", label="VLM 模型版本"
                 )
             with gr.Row():
                 available_devices = get_available_devices()
@@ -232,7 +248,9 @@ def create_gradio_interface():
                     llm_int4_compress,
                     vision_int8_quant,
                     llm_int8_compress,
-                    llm_int8_quant
+                    llm_int8_quant,
+                    layout_model_type,
+                    vlm_model_version,
                 ],
                 outputs=init_status
             )
@@ -308,8 +326,10 @@ def create_gradio_interface():
             
             ### 1. 初始化 Pipeline
             
-            - **布局检测模型路径**：PP-DocLayoutV2 模型的路径（.xml 文件），留空则自动从 ModelScope 下载
-            - **VLM 模型路径**：PaddleOCR-VL 模型的目录路径，留空则自动从 ModelScope 下载
+            - **布局模型类型**：选择 `v3`（默认）或 `v4`（PP-DocLayoutV4，自动关闭版面块合并）
+            - **布局检测模型路径**：布局检测模型的路径（`.xml` 文件或目录）；`v3` 留空自动从 ModelScope 下载，`v4` 必须填写本地转换后的 IR 路径
+            - **VLM 模型版本**：选择 `1.5`（默认）或 `1.8`（PaddleOCR-VL-1.8）
+            - **VLM 模型路径**：PaddleOCR-VL 模型的目录路径；`1.5` 留空自动从 ModelScope 下载，`1.8` 必须填写本地转换后的 IR 目录
             - **VLM 推理设备**：选择 VLM 模型运行的设备（CPU/GPU/AUTO）
             - **布局检测推理设备**：选择布局检测模型运行的设备（CPU/GPU/NPU/AUTO）
             
@@ -320,7 +340,7 @@ def create_gradio_interface():
             - **LLM INT8 压缩**：对 LLM 模型进行 INT8 量化压缩（默认：True）
             - **LLM INT8 量化**：对 LLM 模型进行 INT8 量化（默认：True）
             
-            ⚠️ **注意**：量化可能会略微降低精度，但可以显著提升推理速度和减少内存占用。建议根据实际需求调整这些设置。
+            ⚠️ **注意**：量化可能会略微降低精度，但可以显著提升推理速度和减少内存占用。使用未量化的 PaddleOCR-VL-1.8 IR（如 FP16）时，请取消勾选默认的 INT8/INT4 选项。
             
             ### 2. 文档识别
             
