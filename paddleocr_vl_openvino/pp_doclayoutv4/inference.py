@@ -8,6 +8,7 @@ See LICENSES/Apache-2.0.txt.
 """
 
 from collections import defaultdict
+from pathlib import Path
 
 import numpy as np
 import torch
@@ -210,6 +211,56 @@ def postprocess(outputs, image, threshold=0.5, layout_shape_mode="auto"):
                                  "boxes": results, "warp_params": geometry})
 
 
-def infer(compiled_model, image, threshold=0.5, layout_shape_mode="auto"):
+def resolve_model_path(model_path, *, required=True):
+    """Validate and resolve an explicit PP-DocLayoutV4 IR path without falling back to V3."""
+    if isinstance(model_path, str):
+        model_path = model_path.strip() or None
+    if model_path is None:
+        if required:
+            raise ValueError("PP-DocLayoutV4 requires an explicit layout_model_path")
+        return None
+    resolved = Path(model_path)
+    if resolved.is_dir():
+        resolved = resolved / "model.xml"
+    if resolved.suffix.lower() != ".xml" or not resolved.is_file() or not resolved.with_suffix(".bin").is_file():
+        raise FileNotFoundError(f"PP-DocLayoutV4 IR XML and BIN not found: {resolved}")
+    return str(resolved)
+
+
+def load_model(core, model_path, device):
+    """Read, validate I/O schema, and compile a PP-DocLayoutV4 OpenVINO IR."""
+    model = core.read_model(model_path)
+    names = {name for output in model.outputs for name in output.get_names()}
+    if not set(OUTPUT_NAMES).issubset(names):
+        raise ValueError("Invalid PP-DocLayoutV4 IR; export it with model_convert/ov_doclayoutv4_convert.py")
+    if len(model.inputs) != 1 or "pixel_values" not in model.inputs[0].get_names():
+        raise ValueError("Invalid PP-DocLayoutV4 IR input: expected pixel_values")
+    compiled_model = core.compile_model(model, device)
+    return compiled_model, compiled_model.create_infer_request()
+
+
+def validate_infer_options(*, layout_unclip_ratio=None, layout_merge_bboxes_mode=None):
+    """Reject V3-only layout postprocessing options that PP-DocLayoutV4 does not support."""
+    if layout_merge_bboxes_mode is not None:
+        raise ValueError("layout_merge_bboxes_mode is not supported for PP-DocLayoutV4")
+    if layout_unclip_ratio is not None:
+        unclip = np.asarray(layout_unclip_ratio)
+        if unclip.size == 0 or not np.all(unclip == 1):
+            raise ValueError("layout_unclip_ratio is not supported for PP-DocLayoutV4")
+
+
+def infer(
+    compiled_model,
+    image,
+    threshold=0.5,
+    layout_shape_mode="auto",
+    *,
+    layout_unclip_ratio=None,
+    layout_merge_bboxes_mode=None,
+):
+    validate_infer_options(
+        layout_unclip_ratio=layout_unclip_ratio,
+        layout_merge_bboxes_mode=layout_merge_bboxes_mode,
+    )
     outputs = compiled_model({"pixel_values": preprocess(image)})
     return postprocess(outputs, image, threshold, layout_shape_mode)

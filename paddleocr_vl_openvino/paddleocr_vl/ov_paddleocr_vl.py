@@ -2,6 +2,7 @@ import torch
 from transformers import AutoModelForCausalLM,AutoTokenizer
 from transformers import AutoConfig
 from typing import List
+import json
 import logging as log
 from pathlib import Path
 from transformers.generation import GenerationConfig, GenerationMixin
@@ -245,6 +246,61 @@ class PaddleOCRVLPreprocessor:
         }
 
 
+def resolve_vlm_ir_stems(
+    llm_int4_compress: bool = False,
+    llm_int8_compress: bool = False,
+    vision_int8_quant: bool = False,
+) -> Tuple[str, str]:
+    """Resolve OpenVINO IR filename stems for the vision encoder and stateful LLM."""
+    vision_stem = "vision_int8" if vision_int8_quant else "vision"
+    if llm_int4_compress:
+        llm_stem = "llm_stateful_int4"
+    elif llm_int8_compress:
+        llm_stem = "llm_stateful_int8"
+    else:
+        llm_stem = "llm_stateful"
+    return vision_stem, llm_stem
+
+
+def validate_vlm_ir_dir(
+    model_path: Optional[Union[str, Path]],
+    *,
+    llm_int4_compress: bool = False,
+    llm_int8_compress: bool = False,
+    vision_int8_quant: bool = False,
+    version_label: str = "PaddleOCR-VL-1.8",
+) -> str:
+    """Validate an explicit local PaddleOCR-VL IR directory without auto-downloading."""
+    if model_path is None or (isinstance(model_path, str) and not model_path.strip()):
+        raise ValueError(f"{version_label} requires an explicit converted vlm_model_path")
+    model_dir = Path(model_path.strip() if isinstance(model_path, str) else model_path)
+    if not model_dir.is_dir():
+        raise FileNotFoundError(f"{version_label} IR directory not found: {model_dir}")
+    vision_stem, llm_stem = resolve_vlm_ir_stems(
+        llm_int4_compress=llm_int4_compress,
+        llm_int8_compress=llm_int8_compress,
+        vision_int8_quant=vision_int8_quant,
+    )
+    required = [
+        f"{name}.{ext}"
+        for name in (vision_stem, "vision_mlp", "llm_embd", llm_stem)
+        for ext in ("xml", "bin")
+    ]
+    required += ["config.json", "configuration_paddleocr_vl.py", "tokenizer_config.json"]
+    missing = [name for name in required if not (model_dir / name).is_file()]
+    if not any((model_dir / name).is_file() for name in ("tokenizer.json", "tokenizer.model")):
+        missing.append("tokenizer.json or tokenizer.model")
+    if missing:
+        raise FileNotFoundError(f"Incomplete {version_label} IR at {model_dir}: {', '.join(missing)}")
+    try:
+        config = json.loads((model_dir / "config.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise ValueError(f"Invalid PaddleOCR-VL configuration: {model_dir / 'config.json'}") from error
+    if not isinstance(config, dict) or config.get("model_type") != "paddleocr_vl":
+        raise ValueError(f"Expected a paddleocr_vl configuration in {model_dir / 'config.json'}")
+    return str(model_dir)
+
+
 class OVPaddleOCRVLForCausalLM(GenerationMixin):
     _is_stateful = True  # 标记为 stateful 模型，用于 transformers 的生成方法
 
@@ -277,12 +333,12 @@ class OVPaddleOCRVLForCausalLM(GenerationMixin):
         }
 
         # 根据压缩选项加载相应的模型
-        if llm_int4_compress:
-            self.llm_model = Path(f"{ov_model_path}/llm_stateful_int4.xml")
-        elif llm_int8_compress:
-            self.llm_model = Path(f"{ov_model_path}/llm_stateful_int8.xml")
-        else:
-            self.llm_model = Path(f"{ov_model_path}/llm_stateful.xml")
+        _, llm_stem = resolve_vlm_ir_stems(
+            llm_int4_compress=llm_int4_compress,
+            llm_int8_compress=llm_int8_compress,
+            vision_int8_quant=vision_int8_quant,
+        )
+        self.llm_model = Path(ov_model_path) / f"{llm_stem}.xml"
         if llm_int8_quant:
             self.llm_compiled_model = core.compile_model(self.llm_model, device, config = ov_config)
         else:
@@ -324,10 +380,12 @@ class OVPaddleOCRVLForCausalLM(GenerationMixin):
 
 
     def vision_model_init(self):
-        if self.vision_int8_quant:
-            self.vision_encoder_model = Path(f"{self.ov_model_path}/vision_int8.xml")
-        else:
-            self.vision_encoder_model = Path(f"{self.ov_model_path}/vision.xml")
+        vision_stem, _ = resolve_vlm_ir_stems(
+            llm_int4_compress=self.llm_int4_compress,
+            llm_int8_compress=self.llm_int8_compress,
+            vision_int8_quant=self.vision_int8_quant,
+        )
+        self.vision_encoder_model = Path(self.ov_model_path) / f"{vision_stem}.xml"
         # self.vision_encoder_compiled_model = self.core.compile_model(self.vision_encoder_model, self.ov_device, config = {'INFERENCE_PRECISION_HINT': 'f32'})
         self.vision_encoder_compiled_model = self.core.compile_model(self.vision_encoder_model, self.ov_device)
 

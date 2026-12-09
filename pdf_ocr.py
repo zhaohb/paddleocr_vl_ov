@@ -13,6 +13,12 @@ from pathlib import Path
 import cv2
 import fitz  # PyMuPDF
 
+from paddleocr_vl_openvino import (
+    SUPPORTED_LAYOUT_MODEL_TYPES,
+    SUPPORTED_VLM_MODEL_VERSIONS,
+    default_merge_layout_blocks,
+)
+
 
 def render_pdf_to_images(pdf_path: Path, out_dir: Path, dpi: int = 300):
     """将 PDF 每一页渲染为 PNG 图片，返回图片路径列表。"""
@@ -43,9 +49,9 @@ def main():
     parser.add_argument("--vlm-batch-size", type=int, default=40, help="VLM batch size（默认 40）")
     parser.add_argument("--max-new-tokens", type=int, default=1024, help="最大生成 token 数（默认 1024）")
     parser.add_argument("--layout-model-path", type=str, default=None, help="Layout 模型路径（None 自动下载）")
-    parser.add_argument("--layout-model-type", choices=["v3", "v4"], default="v3", help="Layout 模型类型；v4 需要显式模型路径")
+    parser.add_argument("--layout-model-type", choices=list(SUPPORTED_LAYOUT_MODEL_TYPES), default="v3", help="Layout 模型类型；v4 需要显式模型路径")
     parser.add_argument("--vlm-model-path", type=str, default=None, help="VLM 模型路径（None 自动下载）")
-    parser.add_argument("--vlm-model-version", choices=["1.5", "1.8"], default=None, help="VLM 版本；1.8 需要显式转换后的模型路径")
+    parser.add_argument("--vlm-model-version", choices=list(SUPPORTED_VLM_MODEL_VERSIONS), default=None, help="VLM 版本；1.8 需要显式转换后的模型路径")
     parser.add_argument("--layout-threshold", type=float, default=0.4, help="Layout 检测阈值（默认 0.4）")
     parser.add_argument("--window-pages", type=int, default=10,
                         help="每次跨页批处理的最大页数（默认 10，0 表示全部页一起处理）")
@@ -89,7 +95,7 @@ def main():
         vlm_device=args.device,
         layout_device=args.layout_device,
         layout_precision="fp16",
-        merge_layout_blocks=args.layout_model_type != "v4",
+        merge_layout_blocks=default_merge_layout_blocks(args.layout_model_type),
         llm_int4_compress=False,
         vision_int8_quant=False,
         llm_int8_compress=False,

@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 
+from paddleocr_vl_openvino.paddleocr_vl.ov_paddleocr_vl import resolve_vlm_ir_stems
 from paddleocr_vl_openvino.paddleocr_vl_pipeline import PaddleOCRVL
 
 
@@ -23,6 +24,23 @@ def test_18_requires_explicit_path_before_any_download(monkeypatch):
     monkeypatch.setattr(PaddleOCRVL, "_download_vlm_model", lambda self: pytest.fail("unexpected 1.5 download"))
     with pytest.raises(ValueError, match="explicit converted vlm_model_path"):
         PaddleOCRVL(vlm_model_version="1.8")
+    with pytest.raises(ValueError, match="explicit converted vlm_model_path"):
+        PaddleOCRVL(vlm_model_version="1.8", vlm_model_path="   ")
+
+
+def test_18_rejects_incomplete_ir_before_default_v3_layout_download(monkeypatch, tmp_path):
+    ir = make_ir(tmp_path / "ir")
+    (ir / "vision_mlp.bin").unlink()
+    monkeypatch.setattr(PaddleOCRVL, "_download_layout_model", lambda self: pytest.fail("unexpected 1.5/V3 download"))
+    monkeypatch.setattr(PaddleOCRVL, "_download_vlm_model", lambda self: pytest.fail("unexpected 1.5 download"))
+    with pytest.raises(FileNotFoundError, match="vision_mlp.bin"):
+        PaddleOCRVL(vlm_model_version="1.8", vlm_model_path=str(ir))
+
+
+def test_resolve_vlm_ir_stems_variants():
+    assert resolve_vlm_ir_stems() == ("vision", "llm_stateful")
+    assert resolve_vlm_ir_stems(vision_int8_quant=True, llm_int8_compress=True) == ("vision_int8", "llm_stateful_int8")
+    assert resolve_vlm_ir_stems(llm_int4_compress=True, llm_int8_compress=True) == ("vision", "llm_stateful_int4")
 
 
 def test_18_rejects_incomplete_ir_without_fallback(monkeypatch, tmp_path):

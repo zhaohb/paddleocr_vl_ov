@@ -1,8 +1,12 @@
+import ast
+from pathlib import Path
+
 import numpy as np
 import pytest
 
 from paddleocr_vl_openvino.paddleocr_vl_pipeline import PaddleOCRVL
 from paddleocr_vl_openvino.pp_doclayoutv4.inference import (
+    OUTPUT_NAMES,
     _remove_cycles,
     decode_geometry,
     decode_reading_order,
@@ -76,6 +80,9 @@ def test_v4_requires_explicit_ir_without_falling_back_to_v3(monkeypatch, tmp_pat
     monkeypatch.setattr(PaddleOCRVL, "_download_layout_model", lambda self: pytest.fail("unexpected V3 download"))
     with pytest.raises(ValueError, match="explicit layout_model_path"):
         PaddleOCRVL(layout_model_type="v4")
+    for blank in ("", "   "):
+        with pytest.raises(ValueError, match="explicit layout_model_path"):
+            PaddleOCRVL(layout_model_type="v4", layout_model_path=blank)
     missing = tmp_path / "model.xml"
     missing.touch()
     with pytest.raises(FileNotFoundError, match="XML and BIN"):
@@ -93,8 +100,39 @@ def test_v3_remains_default_and_v4_can_be_disabled(monkeypatch, tmp_path):
     default = PaddleOCRVL(vlm_model_path=str(vlm))
     assert default.layout_model_type == "v3"
     assert default.layout_model_path == "default-v3.xml"
-    disabled = PaddleOCRVL(vlm_model_path=str(vlm), layout_model_type="v4", use_layout_detection=False)
+    assert default.merge_layout_blocks is True
+    disabled = PaddleOCRVL(vlm_model_path=str(vlm), layout_model_type="v4", layout_model_path="", use_layout_detection=False)
     assert disabled.layout_model_path is None
+    assert disabled.merge_layout_blocks is False
+
+
+def test_v4_rejects_zero_unclip_ratio_through_process_cv():
+    pipeline = PaddleOCRVL.__new__(PaddleOCRVL)
+    pipeline.layout_model_type = "v4"
+    pipeline.use_layout_detection = True
+    pipeline.layout_compiled_model = lambda inputs: pytest.fail("should reject before inference")
+    image = np.zeros((32, 32, 3), dtype=np.uint8)
+    for bad_ratio in (0, 0.0, [], [1.0, 1.5]):
+        with pytest.raises(ValueError, match="layout_unclip_ratio is not supported"):
+            pipeline._process_cv(
+                image,
+                input_path=None,
+                page_index=0,
+                use_layout_detection=True,
+                layout_unclip_ratio=bad_ratio,
+            )
+
+
+def test_v4_converter_and_runtime_output_names_match():
+    converter_path = Path(__file__).resolve().parents[1] / "model_convert" / "ov_doclayoutv4_convert.py"
+    tree = ast.parse(converter_path.read_text(encoding="utf-8"))
+    converter_outputs = None
+    for node in tree.body:
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                if isinstance(target, ast.Name) and target.id == "OUTPUT_NAMES":
+                    converter_outputs = ast.literal_eval(node.value)
+    assert converter_outputs == OUTPUT_NAMES
 
 
 def test_v4_rejects_ir_without_raw_geometry_logits():

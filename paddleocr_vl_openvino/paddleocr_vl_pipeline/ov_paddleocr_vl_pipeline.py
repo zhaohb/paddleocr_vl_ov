@@ -59,7 +59,17 @@ from ..pp_doclayoutv2.ov_pp_layoutv2_infer import (
 from ..pp_doclayoutv2.result import LayoutAnalysisResult
 
 # 导入 VLM 模型
-from ..paddleocr_vl.ov_paddleocr_vl import OVPaddleOCRVLForCausalLM, NON_TEXT_PENALTY_LABELS, TEXT_REPETITION_PENALTY
+from .. import (
+    SUPPORTED_LAYOUT_MODEL_TYPES,
+    SUPPORTED_VLM_MODEL_VERSIONS,
+    default_merge_layout_blocks,
+)
+from ..paddleocr_vl.ov_paddleocr_vl import (
+    OVPaddleOCRVLForCausalLM,
+    NON_TEXT_PENALTY_LABELS,
+    TEXT_REPETITION_PENALTY,
+    validate_vlm_ir_dir,
+)
 
 # 导入图像处理
 from ..paddleocr_vl.image_processing_paddleocr_vl import PaddleOCRVLImageProcessor
@@ -1111,7 +1121,7 @@ class PaddleOCRVL:
         use_chart_recognition: bool = True,
         use_seal_recognition: bool = False,
         use_ocr_for_image_block: bool = False,
-        merge_layout_blocks: bool = True,
+        merge_layout_blocks: Optional[bool] = None,
         markdown_ignore_labels: Optional[List[str]] = None,
         cache_dir: Optional[str] = None,
         layout_precision: str = "fp16",
@@ -1144,12 +1154,15 @@ class PaddleOCRVL:
                 - "combined_fp32": FP32 合并模型（合并了 batch size 和 boxes 节点）
                 注意：如果指定了 layout_model_path 为具体的 .xml 文件路径，此参数将被忽略
         """
-        if layout_model_type not in ("v3", "v4"):
+        if layout_model_type not in SUPPORTED_LAYOUT_MODEL_TYPES:
             raise ValueError("layout_model_type must be 'v3' or 'v4'")
-        if vlm_model_version not in (None, "1.5", "1.8"):
+        if vlm_model_version not in (None, *SUPPORTED_VLM_MODEL_VERSIONS):
             raise ValueError("vlm_model_version must be None, '1.5' or '1.8'")
-        if vlm_model_version == "1.8" and not vlm_model_path:
-            raise ValueError("PaddleOCR-VL-1.8 requires an explicit converted vlm_model_path")
+        if isinstance(layout_model_path, str):
+            layout_model_path = layout_model_path.strip() or None
+        if isinstance(vlm_model_path, str):
+            vlm_model_path = vlm_model_path.strip() or None
+
         self.layout_model_type = layout_model_type
         self.vlm_model_version = vlm_model_version
         self.vlm_device = vlm_device
@@ -1159,7 +1172,11 @@ class PaddleOCRVL:
         # 对齐 PaddleX：seal / image-block OCR 的默认开关需要保存在 pipeline 上
         self.use_seal_recognition = use_seal_recognition
         self.use_ocr_for_image_block = use_ocr_for_image_block
-        self.merge_layout_blocks = merge_layout_blocks
+        self.merge_layout_blocks = (
+            default_merge_layout_blocks(layout_model_type)
+            if merge_layout_blocks is None
+            else merge_layout_blocks
+        )
         self.markdown_ignore_labels = markdown_ignore_labels or [
             "number", "footnote", "header", "header_image",
             "footer", "footer_image", "aside_text"
@@ -1170,36 +1187,36 @@ class PaddleOCRVL:
         # NOTE: DocLayoutV3-ov 当前仅提供单一 xml，不再根据 layout_precision 选择文件。
         # 保留该参数仅用于兼容旧调用，不做校验/分支选择。
 
-        # 自动下载或验证模型路径
-        if layout_model_type == "v4":
-            if layout_model_path is None and use_layout_detection:
-                raise ValueError("PP-DocLayoutV4 requires an explicit layout_model_path")
-            if layout_model_path is not None:
-                model_path = Path(layout_model_path)
-                if model_path.is_dir():
-                    model_path = model_path / "model.xml"
-                if model_path.suffix.lower() != ".xml" or not model_path.is_file() or not model_path.with_suffix(".bin").is_file():
-                    raise FileNotFoundError(f"PP-DocLayoutV4 IR XML and BIN not found: {model_path}")
-                layout_model_path = str(model_path)
-        elif layout_model_path is None:
-            if not MODELSCOPE_AVAILABLE:
-                raise ImportError("modelscope is required for auto-download. Install with: pip install modelscope")
-            print(f"📥 自动下载布局检测模型: {self.MODELSCOPE_REPO_ID}/{self.LAYOUT_SUBDIR}")
-            layout_model_path = self._download_layout_model()
-        else:
-            layout_model_path = self._ensure_layout_model(layout_model_path)
-
+        # 先校验显式本地模型（1.8 VLM / V4 Layout），避免在校验失败前触发 1.5/V3 自动下载
         if vlm_model_version == "1.8":
             vlm_model_path = self._ensure_vlm_model_18(
                 vlm_model_path, llm_int4_compress, llm_int8_compress, vision_int8_quant
             )
-        elif vlm_model_path is None:
-            if not MODELSCOPE_AVAILABLE:
-                raise ImportError("modelscope is required for auto-download. Install with: pip install modelscope")
-            print(f"📥 自动下载 VLM 模型: {self.MODELSCOPE_REPO_ID}/{self.VLM_SUBDIR}")
-            vlm_model_path = self._download_vlm_model()
-        else:
-            vlm_model_path = self._ensure_vlm_model(vlm_model_path)
+        if layout_model_type == "v4":
+            from ..pp_doclayoutv4.inference import resolve_model_path as resolve_v4_layout_path
+
+            layout_model_path = resolve_v4_layout_path(
+                layout_model_path, required=use_layout_detection
+            )
+
+        # 自动下载或验证 V3/1.5 模型路径
+        if layout_model_type != "v4":
+            if layout_model_path is None:
+                if not MODELSCOPE_AVAILABLE:
+                    raise ImportError("modelscope is required for auto-download. Install with: pip install modelscope")
+                print(f"📥 自动下载布局检测模型: {self.MODELSCOPE_REPO_ID}/{self.LAYOUT_SUBDIR}")
+                layout_model_path = self._download_layout_model()
+            else:
+                layout_model_path = self._ensure_layout_model(layout_model_path)
+
+        if vlm_model_version != "1.8":
+            if vlm_model_path is None:
+                if not MODELSCOPE_AVAILABLE:
+                    raise ImportError("modelscope is required for auto-download. Install with: pip install modelscope")
+                print(f"📥 自动下载 VLM 模型: {self.MODELSCOPE_REPO_ID}/{self.VLM_SUBDIR}")
+                vlm_model_path = self._download_vlm_model()
+            else:
+                vlm_model_path = self._ensure_vlm_model(vlm_model_path)
 
         self.layout_model_path = layout_model_path
         self.vlm_model_path = vlm_model_path
@@ -1333,49 +1350,27 @@ class PaddleOCRVL:
 
         return model_path
 
-    def _ensure_vlm_model_18(self, model_path: str, llm_int4_compress: bool,
+    def _ensure_vlm_model_18(self, model_path: Optional[str], llm_int4_compress: bool,
                              llm_int8_compress: bool, vision_int8_quant: bool) -> str:
         """Validate the selected 1.8 IR without falling back to the 1.5 download."""
-        model_dir = Path(model_path)
-        if not model_dir.is_dir():
-            raise FileNotFoundError(f"PaddleOCR-VL-1.8 IR directory not found: {model_dir}")
-        vision = "vision_int8" if vision_int8_quant else "vision"
-        llm = "llm_stateful_int4" if llm_int4_compress else (
-            "llm_stateful_int8" if llm_int8_compress else "llm_stateful"
+        return validate_vlm_ir_dir(
+            model_path,
+            llm_int4_compress=llm_int4_compress,
+            llm_int8_compress=llm_int8_compress,
+            vision_int8_quant=vision_int8_quant,
         )
-        required = [f"{name}.{ext}" for name in (vision, "vision_mlp", "llm_embd", llm)
-                    for ext in ("xml", "bin")]
-        required += ["config.json", "configuration_paddleocr_vl.py", "tokenizer_config.json"]
-        missing = [name for name in required if not (model_dir / name).is_file()]
-        if not any((model_dir / name).is_file() for name in ("tokenizer.json", "tokenizer.model")):
-            missing.append("tokenizer.json or tokenizer.model")
-        if missing:
-            raise FileNotFoundError(f"Incomplete PaddleOCR-VL-1.8 IR at {model_dir}: {', '.join(missing)}")
-        import json
-
-        try:
-            config = json.loads((model_dir / "config.json").read_text(encoding="utf-8"))
-        except (OSError, ValueError) as error:
-            raise ValueError(f"Invalid PaddleOCR-VL configuration: {model_dir / 'config.json'}") from error
-        if not isinstance(config, dict) or config.get("model_type") != "paddleocr_vl":
-            raise ValueError(f"Expected a paddleocr_vl configuration in {model_dir / 'config.json'}")
-        return str(model_dir)
 
     def _load_layout_model(self):
         """加载布局检测模型"""
-        model = self.core.read_model(self.layout_model_path)
-
         if self.layout_model_type == "v4":
-            from ..pp_doclayoutv4.inference import OUTPUT_NAMES
+            from ..pp_doclayoutv4.inference import load_model
 
-            names = {name for output in model.outputs for name in output.get_names()}
-            if not set(OUTPUT_NAMES).issubset(names):
-                raise ValueError("Invalid PP-DocLayoutV4 IR; export it with model_convert/ov_doclayoutv4_convert.py")
-            if len(model.inputs) != 1 or "pixel_values" not in model.inputs[0].get_names():
-                raise ValueError("Invalid PP-DocLayoutV4 IR input: expected pixel_values")
-            self.layout_compiled_model = self.core.compile_model(model, self.layout_device)
-            self.layout_request = self.layout_compiled_model.create_infer_request()
+            self.layout_compiled_model, self.layout_request = load_model(
+                self.core, self.layout_model_path, getattr(self, "layout_device", "CPU")
+            )
             return
+
+        model = self.core.read_model(self.layout_model_path)
 
         # 添加预处理
         prep = ov.preprocess.PrePostProcessor(model)
@@ -1562,7 +1557,7 @@ class PaddleOCRVL:
                 doc_preprocessor_image,
                 threshold=layout_threshold if layout_threshold is not None else 0.5,
                 layout_nms=layout_nms if layout_nms is not None else True,
-                layout_unclip_ratio=layout_unclip_ratio or [1.0, 1.0],
+                layout_unclip_ratio=layout_unclip_ratio if layout_unclip_ratio is not None else [1.0, 1.0],
                 layout_merge_bboxes_mode=layout_merge_bboxes_mode,
                 layout_shape_mode=layout_shape_mode,
             )
@@ -1651,11 +1646,14 @@ class PaddleOCRVL:
         if self.layout_model_type == "v4":
             from ..pp_doclayoutv4.inference import infer
 
-            if layout_merge_bboxes_mode is not None:
-                raise ValueError("layout_merge_bboxes_mode is not supported for PP-DocLayoutV4")
-            if layout_unclip_ratio is not None and not np.all(np.asarray(layout_unclip_ratio) == 1):
-                raise ValueError("layout_unclip_ratio is not supported for PP-DocLayoutV4")
-            return infer(self.layout_compiled_model, image, threshold, layout_shape_mode)
+            return infer(
+                self.layout_compiled_model,
+                image,
+                threshold,
+                layout_shape_mode,
+                layout_unclip_ratio=layout_unclip_ratio,
+                layout_merge_bboxes_mode=layout_merge_bboxes_mode,
+            )
 
         orig_h, orig_w = image.shape[:2]
 
